@@ -26,7 +26,7 @@ test('example and baseline use the same full target and only context preceding i
     assert.ok(baseline.prompt[1].content.endsWith('> 原回复「你来了。」\n>\n> 她把门拉开。'));
 
     const noContext = prepareReplyPolish({ ...source, historyCount: 0, polishExample });
-    assert.doesNotMatch(noContext.prompt[1].content, /前文/);
+    assert.match(noContext.prompt[1].content, /【用户的最新输入】\n> 前文/);
 });
 
 test('adds optional diction guidance only with an example and keeps the handwritten notes', () => {
@@ -153,4 +153,17 @@ test('applies only the selected swipe and restores the exact raw text even after
     chatId = 'other-chat';
     assert.equal(samePolishTarget(st, target), false);
     assert.equal(message.mes, raw);
+});
+
+test('keeps discussion, feedback and approval in separate stages with the original last', () => {
+    const source = {
+        history: getChatMessages([{ mes: '旧事' }, { mes: '问路', is_user: true }, { mes: '原稿' }]),
+        historyCount: 4, polishExample: '', polishNotes: '只修对白',
+        plan: '保留问路的意图', feedback: '让回答更简短', discuss: true,
+    };
+    const [system, materials] = prepareReplyPolish(source).prompt;
+    assert.match(system.content, /只输出可供用户确认的完整方案/);
+    assert.match(materials.content, /旧事[\s\S]*用户的最新输入[\s\S]*问路[\s\S]*只修对白[\s\S]*保留问路的意图[\s\S]*让回答更简短[\s\S]*用户不满意的回复[\s\S]*> 原稿$/);
+    assert.equal(materials.content.match(/问路(?=\n)/g).length, 1);
+    assert.match(prepareReplyPolish({ ...source, discuss: false, feedback: '' }).prompt[0].content, /按用户已确认的【精修方案】执行/);
 });
