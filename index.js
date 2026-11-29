@@ -187,6 +187,15 @@ function mount() {
                         <button class="menu_button st-input-primary" type="button" data-st="polish-generate">开始精修</button>
                         <button class="menu_button" type="button" data-st="polish-undo" hidden>恢复原回复</button>
                     </div>
+                    <section data-st="plan-panel" hidden>
+                        <strong>精修方案</strong>
+                        <div data-st="plan-text" style="white-space: pre-wrap"></div>
+                        <label>对方案的反馈<textarea class="text_pole" rows="2" data-st="plan-feedback"></textarea></label>
+                        <div class="st-input-actions">
+                            <button type="button" class="menu_button" data-st="plan-update">按反馈调整方案</button>
+                            <button type="button" class="menu_button st-input-primary" data-st="plan-confirm">确认方案，开始精修</button>
+                        </div>
+                    </section>
                     <details data-st="rewrite-record" hidden>
                         <summary>剧情记录</summary>
                         <div class="st-input-config">
@@ -268,6 +277,7 @@ function mount() {
     let undoDraft;
     let undoReply;
     let comparison;
+    let polishPlan;
     let rewriteRecord;
     let writingReply = false;
     let customConfig;
@@ -497,8 +507,12 @@ function mount() {
         ui['polish-stream'].disabled = busy;
         const rewrite = ui['polish-rewrite'].checked;
         const missingExample = ui['with-example'].checked && !ui['polish-example'].value.trim();
-        ui['polish-generate'].textContent = rewrite ? '开始重写' : '开始精修';
+        ui['polish-generate'].textContent = rewrite ? '开始重写' : polishPlan ? '重新分析原文' : '分析并拟定方案';
         ui['polish-generate'].disabled = busy || missingExample;
+        ui['plan-panel'].hidden = rewrite || !polishPlan;
+        ui['plan-feedback'].disabled = busy;
+        ui['plan-update'].disabled = busy || !ui['plan-feedback'].value.trim();
+        ui['plan-confirm'].disabled = busy || !!ui['plan-feedback'].value.trim() || missingExample;
         ui['rewrite-record'].hidden = !rewrite || !rewriteRecord;
         ui['rewrite-plot'].readOnly = busy;
         ui['rewrite-again'].disabled = busy || missingExample || !rewriteRecord || !ui['rewrite-plot'].value.trim();
@@ -515,6 +529,9 @@ function mount() {
         revision += 1;
         pending?.controller.abort();
         if (!keepComparison) {
+            polishPlan = undefined;
+            ui['plan-panel'].hidden = true;
+            ui['plan-feedback'].value = '';
             clearRewriteRecord();
             clearStreamPreview();
             clearReasoningPreview();
@@ -549,6 +566,7 @@ function mount() {
             source.polishNotes = ui['polish-notes'].value.trim();
             source.matchExampleDiction = config.matchExampleDiction;
             source.rewrite = config.polishRewrite === true;
+            source.discuss = !source.rewrite;
         }
         return source;
     }
@@ -754,6 +772,17 @@ function mount() {
         lastPrompt = undefined;
         setStatus('');
         try {
+            let materials;
+            if (polish) {
+                materials = prepareReplyPolish(source).prompt[1].content;
+                if (source.planAction) {
+                    if (!polishPlan || polishPlan.materials !== materials) throw new Error('精修材料已变化，请重新分析原文并确认方案。');
+                    checkPolishSource(polishPlan.target);
+                    source.plan = polishPlan.text;
+                    source.feedback = ui['plan-feedback'].value.trim();
+                    source.discuss = source.planAction === 'update';
+                }
+            }
             const request = buildRequest(source, answers, final);
             const { prompt, target } = request;
             const snapshot = polish ? snapshotPolishTarget(target, st) : null;
@@ -793,6 +822,13 @@ function mount() {
                 previewReasoning(result.reasoning);
                 const text = parsePolishedReply(result.text, result.finishReason, result.outputTokens);
                 clearStreamPreview();
+                if (source.discuss) {
+                    polishPlan = { target: snapshot, materials, text };
+                    ui['plan-text'].textContent = text;
+                    ui['plan-feedback'].value = '';
+                    setStatus('可以继续反馈，或确认当前方案。');
+                    return;
+                }
                 showPolishedVersion(snapshot, source, text);
                 return;
             }
@@ -1409,6 +1445,13 @@ function mount() {
         const source = readPolishSource();
         if (source) void runRewrite(source, rewriteRecord);
     });
+    ui['plan-feedback'].addEventListener('input', updateBusy);
+    for (const action of ['update', 'confirm']) {
+        ui['plan-' + action].addEventListener('click', () => {
+            const source = readPolishSource();
+            if (source && !source.rewrite) void run({ ...source, planAction: action });
+        });
+    }
     ui['polish-generate'].addEventListener('click', startPolish);
     ui['polish-undo'].addEventListener('click', () => {
         if (undoReply) void changeReply(undoReply.target, undoReply.target.rawText, undoReply.applied, true);

@@ -87,19 +87,32 @@ export function validateWritingOptions({ polishExample, polishNotes }) {
 
 export function prepareReplyPolish(source) {
     const { polishExample, polishNotes, matchExampleDiction } = source;
-    const { target, chatSections } = prepareReplySource(source);
+    const original = latestModelReply(source.history);
+    const latestInput = source.history.findLast(message => message.role === '用户' && message.index < original?.index);
+    const { target, chatSections } = prepareReplySource({
+        ...source, history: source.history.filter(message => message !== latestInput),
+    });
     if (!target.text.trim()) throw new Error('这条回复经 SillyTavern 正则处理后没有可精修的正文。');
     validateWritingOptions(source);
     const useDiction = Boolean(polishExample) && matchExampleDiction;
     const content = [
         ...chatSections,
+        ...(latestInput ? [`【用户的最新输入】\n${quoteProse(source.displayText ? source.displayText(latestInput) : latestInput.text)}`] : []),
         ...(polishExample ? [`【文风示范】\n${quoteProse(polishExample)}`] : []),
         ...(useDiction ? [`【参考范文用词】\n${EXAMPLE_DICTION_GUIDANCE}`] : []),
         ...(polishNotes ? [`【本次精修要求】\n${JSON.stringify(polishNotes)}`] : []),
-        `【待精修的回复 #${target.index + 1}】\n${quoteProse(target.text)}`,
+        ...(source.plan ? [`【精修方案】\n${quoteProse(source.plan)}`] : []),
+        ...(source.feedback ? [`【用户对方案的反馈】\n${quoteProse(source.feedback)}`] : []),
+        `以下是用户不满意的回复。\n【待精修的回复 #${target.index + 1}】\n${quoteProse(target.text)}`,
     ].join('\n\n');
     validateWritingRequest(content, '精修');
-    const system = [
+    const system = source.discuss ? [
+        '【任务】与用户协商精修方案。先对照最新输入、本次要求与原文，找出具体写得不好的地方。区分用户明确指出的问题和你推测的偏好。',
+        '【问题与修法】引用短句定位问题，说明为什么影响阅读、准备怎么修、哪些剧情事实和角色意图要保留。有文风示范时结合相近段落说明写法。',
+        '【讨论】收到反馈后更新整份方案，保留已达成的一致意见。遇到影响改法的取舍时，提出一个具体问题供用户选择。',
+        '只输出可供用户确认的完整方案，不写精修正文。若连接要求 JSON，使用 {"polished":"完整方案"}。',
+    ].join('\n') : [
+        '按用户已确认的【精修方案】执行，只修改约定的内容。',
         ...POLISH_RULES,
         SOURCE_FIDELITY_RULE,
         ...(polishExample
