@@ -9,7 +9,7 @@ import { buildRewritePrompt, preparePlotRequest, readRewriteText } from './story
 import { appendLogicFindings, latestModelReply, LOGIC_CHECKS, LOGIC_LABEL, LOGIC_MODE, parseLogicFindings, prepareLogicCheck } from './logic-check.js';
 import { buildPrompt, getChatMessages, MAX_DRAFT, MODES, parseResult, REVIEW_LABEL, REVIEW_MODE } from './prompts.js';
 import { MAX_POLISH_OUTPUT_TOKENS, MAX_STANDARD_MESSAGE, validatePolishParameters } from './server/polish-parameters.mjs';
-import { MAX_EXAMPLE, MAX_EXAMPLE_NAME, MAX_POLISH_NOTES, migratePolishExample, parsePolishedReply, POLISH_LABEL, POLISH_MODE, prepareReplyPolish, samePolishTarget, writePolishedReply } from './reply-polish.js';
+import { MAX_EXAMPLE, MAX_EXAMPLE_NAME, MAX_POLISH_NOTES, migratePolishExample, parsePolishedReply, parsePolishPlan, POLISH_LABEL, POLISH_MODE, prepareReplyPolish, samePolishTarget, writePolishedReply } from './reply-polish.js';
 
 const KEY = 'st-input';
 const SERVICE = '/api/plugins/st-input';
@@ -187,13 +187,14 @@ function mount() {
                         <button class="menu_button st-input-primary" type="button" data-st="polish-generate">开始精修</button>
                         <button class="menu_button" type="button" data-st="polish-undo" hidden>恢复原回复</button>
                     </div>
-                    <section data-st="plan-panel" hidden>
+                    <section class="st-input-config" data-st="plan-panel" hidden>
                         <strong>精修方案</strong>
                         <div data-st="plan-text" style="white-space: pre-wrap"></div>
-                        <label>对方案的反馈<textarea class="text_pole" rows="2" data-st="plan-feedback"></textarea></label>
+                        <fieldset class="st-input-question" data-st="plan-choices" hidden></fieldset>
+                        <label>对方案的反馈 <small>选填</small><textarea class="text_pole st-input-draft" rows="2" data-st="plan-feedback"></textarea></label>
                         <div class="st-input-actions">
                             <button type="button" class="menu_button" data-st="plan-update">按反馈调整方案</button>
-                            <button type="button" class="menu_button st-input-primary" data-st="plan-confirm">确认方案，开始精修</button>
+                            <button type="button" class="menu_button st-input-primary" data-st="plan-confirm">开始精修</button>
                         </div>
                     </section>
                     <details data-st="rewrite-record" hidden>
@@ -269,6 +270,8 @@ function mount() {
     launch.setAttribute('aria-expanded', 'false');
     anchor.before(launch);
     form.prepend(panel);
+    const composerObserver = new ResizeObserver(positionFullscreenPanel);
+    const viewport = window.visualViewport;
 
     let pending;
     let checking = false;
@@ -429,14 +432,31 @@ function mount() {
     }
 
     function renderPanelLayout(open) {
+        composerObserver.disconnect();
+        window.removeEventListener('resize', positionFullscreenPanel);
+        viewport?.removeEventListener('resize', positionFullscreenPanel);
+        viewport?.removeEventListener('scroll', positionFullscreenPanel);
         if (panel.open) panel.close();
         panel.classList.toggle('st-input-fullscreen', config.fullscreen);
         ui.layout.textContent = config.fullscreen ? '小窗口' : '全屏';
         if (config.fullscreen) document.body.append(panel);
         else form.prepend(panel);
         panel.hidden = !open;
-        if (open && config.fullscreen) panel.showModal();
-        else if (open) panel.show();
+        if (open) panel.show();
+        if (open && config.fullscreen) {
+            positionFullscreenPanel();
+            composerObserver.observe(form);
+            window.addEventListener('resize', positionFullscreenPanel);
+            viewport?.addEventListener('resize', positionFullscreenPanel);
+            viewport?.addEventListener('scroll', positionFullscreenPanel);
+        }
+    }
+
+    function positionFullscreenPanel() {
+        const top = viewport?.offsetTop ?? 0;
+        const bottom = Math.min(form.getBoundingClientRect().top, top + (viewport?.height ?? document.documentElement.clientHeight));
+        panel.style.setProperty('--st-input-panel-top', `${top}px`);
+        panel.style.setProperty('--st-input-panel-height', `${Math.max(0, bottom - top)}px`);
     }
 
     function setOpen(open) {
@@ -511,8 +531,9 @@ function mount() {
         ui['polish-generate'].disabled = busy || missingExample;
         ui['plan-panel'].hidden = rewrite || !polishPlan;
         ui['plan-feedback'].disabled = busy;
-        ui['plan-update'].disabled = busy || !ui['plan-feedback'].value.trim();
-        ui['plan-confirm'].disabled = busy || !!ui['plan-feedback'].value.trim() || missingExample;
+        ui['plan-choices'].disabled = busy;
+        ui['plan-update'].disabled = busy || missingExample || !readPlanFeedback();
+        ui['plan-confirm'].disabled = busy || missingExample;
         ui['rewrite-record'].hidden = !rewrite || !rewriteRecord;
         ui['rewrite-plot'].readOnly = busy;
         ui['rewrite-again'].disabled = busy || missingExample || !rewriteRecord || !ui['rewrite-plot'].value.trim();
@@ -532,6 +553,7 @@ function mount() {
             polishPlan = undefined;
             ui['plan-panel'].hidden = true;
             ui['plan-feedback'].value = '';
+            ui['plan-choices'].replaceChildren();
             clearRewriteRecord();
             clearStreamPreview();
             clearReasoningPreview();
@@ -726,6 +748,38 @@ function mount() {
         }
     }
 
+    function readPlanFeedback() {
+        if (!polishPlan) return '';
+        const note = ui['plan-feedback'].value.trim();
+        const choice = ui['plan-choices'].querySelector('input:checked');
+        return [
+            choice ? `问题：${polishPlan.question}\n选择：${choice.value}` : '',
+            note ? `补充意见：${note}` : '',
+        ].filter(Boolean).join('\n');
+    }
+
+    function renderPolishPlan(plan) {
+        ui['plan-text'].textContent = plan.text;
+        ui['plan-feedback'].value = '';
+        const group = ui['plan-choices'];
+        group.replaceChildren();
+        group.hidden = !plan.question;
+        if (!plan.question) return;
+
+        group.append(element('legend', plan.question));
+        const choices = element('div', null, 'st-input-config');
+        for (const option of plan.options) {
+            const radio = element('input');
+            radio.type = 'radio';
+            radio.name = 'st-input-plan-choice';
+            radio.value = option;
+            const label = element('label', null, 'st-input-check');
+            label.append(radio, document.createTextNode(option));
+            choices.append(label);
+        }
+        group.append(choices);
+    }
+
     function chatIsGenerating(st) {
         return Boolean(st.streamingProcessor) || document.body.dataset.generating === 'true';
     }
@@ -778,8 +832,10 @@ function mount() {
                 if (source.planAction) {
                     if (!polishPlan || polishPlan.materials !== materials) throw new Error('精修材料已变化，请重新分析原文并确认方案。');
                     checkPolishSource(polishPlan.target);
-                    source.plan = polishPlan.text;
-                    source.feedback = ui['plan-feedback'].value.trim();
+                    source.plan = polishPlan.question
+                        ? [polishPlan.text, polishPlan.question, ...polishPlan.options.map((option, index) => `${index + 1}. ${option}`)].join('\n')
+                        : polishPlan.text;
+                    source.feedback = readPlanFeedback();
                     source.discuss = source.planAction === 'update';
                 }
             }
@@ -820,15 +876,16 @@ function mount() {
             if (polish) {
                 checkPolishSource(snapshot);
                 previewReasoning(result.reasoning);
-                const text = parsePolishedReply(result.text, result.finishReason, result.outputTokens);
-                clearStreamPreview();
                 if (source.discuss) {
-                    polishPlan = { target: snapshot, materials, text };
-                    ui['plan-text'].textContent = text;
-                    ui['plan-feedback'].value = '';
-                    setStatus('可以继续反馈，或确认当前方案。');
+                    const plan = parsePolishPlan(result.text, result.finishReason, result.outputTokens);
+                    clearStreamPreview();
+                    polishPlan = { ...plan, target: snapshot, materials };
+                    renderPolishPlan(plan);
+                    setStatus('可以按反馈调整方案，也可以带着回答开始精修。');
                     return;
                 }
+                const text = parsePolishedReply(result.text, result.finishReason, result.outputTokens);
+                clearStreamPreview();
                 showPolishedVersion(snapshot, source, text);
                 return;
             }
@@ -1446,6 +1503,7 @@ function mount() {
         if (source) void runRewrite(source, rewriteRecord);
     });
     ui['plan-feedback'].addEventListener('input', updateBusy);
+    ui['plan-choices'].addEventListener('change', updateBusy);
     for (const action of ['update', 'confirm']) {
         ui['plan-' + action].addEventListener('click', () => {
             const source = readPolishSource();
