@@ -147,7 +147,8 @@
 #st-input-panel.st-input-fullscreen {
     position: fixed;
     inset: var(--st-input-panel-top, 0px) 0 auto;
-    z-index: 20;
+    /* SillyTavern's chat container (#sheld) is at 30. Stop above its composer. */
+    z-index: 31;
     width: 100%;
     height: var(--st-input-panel-height, 0px);
     max-width: none;
