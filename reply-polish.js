@@ -109,10 +109,11 @@ export function prepareReplyPolish(source) {
     const system = source.discuss ? [
         '【任务】与用户协商精修方案。先对照最新输入、本次要求与原文，找出具体写得不好的地方。区分用户明确指出的问题和你推测的偏好。',
         '【问题与修法】引用短句定位问题，说明为什么影响阅读、准备怎么修、哪些剧情事实和角色意图要保留。有文风示范时结合相近段落说明写法。',
-        '【讨论】收到反馈后更新整份方案，保留已达成的一致意见。遇到影响改法的取舍时，提出一个具体问题供用户选择。',
-        '只输出可供用户确认的完整方案，不写精修正文。若连接要求 JSON，使用 {"polished":"完整方案"}。',
+        '【讨论】收到反馈后更新整份方案，明确纳入用户选定的做法和补充意见，保留已达成的一致意见。只有还存在影响改法的取舍时，才提出一个具体问题并提供两到四个可直接选择的做法。已经解决的问题无需再问。',
+        '只输出可供用户确认的完整方案，不写精修正文。使用 JSON 对象 {"plan":"完整方案","question":"需要用户选择的问题","options":["具体做法一","具体做法二"]}。方案写在 plan 里，问题和选项另填。没有待定取舍时，question 为 ""，options 为 []。',
     ].join('\n') : [
         '按用户已确认的【精修方案】执行，只修改约定的内容。',
+        '如果有【用户对方案的反馈】，把用户刚选的做法和补充意见直接落实在成稿中。反馈优先于方案中与它冲突的安排。用户选择开始精修时，直接交付成稿。',
         ...POLISH_RULES,
         SOURCE_FIDELITY_RULE,
         ...(polishExample
@@ -151,6 +152,30 @@ export function parsePolishedReply(input, finishReason, outputTokens) {
     }
     if (typeof text !== 'string' || !text.trim()) throw new Error('模型没有返回可用的精修正文。');
     return text;
+}
+
+export function parsePolishPlan(input, finishReason, outputTokens) {
+    assertReplyLength(finishReason, outputTokens, '精修方案');
+    if (typeof input !== 'string' || !input.trim()) throw new Error('模型没有返回可用的精修方案。');
+    const candidate = input.match(/```json\s*([\s\S]*?)\s*```/i)?.[1] ?? jsonCandidate(input);
+    let data;
+    try {
+        data = JSON.parse(candidate);
+    } catch {
+        if (/^(?:```(?:json)?\s*)?\{\s*"(?:plan|question|options)"\s*:/i.test(candidate.trim())) {
+            throw new Error('模型返回的精修方案格式不完整，请重试。');
+        }
+    }
+    if (!data || !Object.hasOwn(data, 'plan')) {
+        return { text: parsePolishedReply(input), question: '', options: [] };
+    }
+    if (typeof data.plan !== 'string' || !data.plan.trim()) throw new Error('模型没有返回可用的精修方案。');
+
+    const options = Array.isArray(data.options)
+        ? [...new Set(data.options.filter(option => typeof option === 'string').map(option => option.trim()).filter(Boolean))].slice(0, 4)
+        : [];
+    const question = typeof data.question === 'string' ? data.question.trim() : '';
+    return { text: data.plan.trim(), question: options.length >= 2 ? question : '', options };
 }
 
 export function samePolishTarget(st, target, expectedText = target.rawText) {

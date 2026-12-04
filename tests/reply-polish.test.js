@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { getChatMessages } from '../prompts.js';
-import { MAX_EXAMPLE, migratePolishExample, parsePolishedReply, prepareReplyPolish, samePolishTarget, writePolishedReply } from '../reply-polish.js';
+import { MAX_EXAMPLE, migratePolishExample, parsePolishedReply, parsePolishPlan, prepareReplyPolish, samePolishTarget, writePolishedReply } from '../reply-polish.js';
 
 const original = '原回复「你来了。」\n\n她把门拉开。';
 const revised = '精修稿「进来。」\n\n她把门拉开了一点。';
@@ -166,4 +166,30 @@ test('keeps discussion, feedback and approval in separate stages with the origin
     assert.match(materials.content, /旧事[\s\S]*用户的最新输入[\s\S]*问路[\s\S]*只修对白[\s\S]*保留问路的意图[\s\S]*让回答更简短[\s\S]*用户不满意的回复[\s\S]*> 原稿$/);
     assert.equal(materials.content.match(/问路(?=\n)/g).length, 1);
     assert.match(prepareReplyPolish({ ...source, discuss: false, feedback: '' }).prompt[0].content, /按用户已确认的【精修方案】执行/);
+});
+
+test('reads clickable plan choices from JSON and preserves plain-text and legacy plans', () => {
+    const result = { plan: '调整对白的节奏。', question: '改哪些段落？', options: ['只改开头', '改两人的对白'] };
+    const wrapped = '```json\n' + JSON.stringify(result) + '\n```';
+    assert.deepEqual(parsePolishPlan(wrapped), {
+        text: result.plan, question: result.question, options: result.options,
+    });
+    assert.equal(parsePolishPlan('这是本次方案。\n' + wrapped).question, result.question);
+    assert.deepEqual(parsePolishPlan('建议压缩对白。'), { text: '建议压缩对白。', question: '', options: [] });
+    assert.equal(parsePolishPlan('{"polished":"旧格式方案"}').text, '旧格式方案');
+    assert.equal(parsePolishPlan(JSON.stringify({ ...result, options: ['重复', ' 重复 ', 42] })).question, '');
+    assert.throws(() => parsePolishPlan('{"plan":"未完成'), /格式不完整/);
+    assert.throws(() => parsePolishPlan(wrapped, 'length'), /精修方案达到.*输出长度上限/);
+});
+
+test('forwards a selected approach and extra feedback when starting polish directly', () => {
+    const feedback = '问题：改哪些段落？\n选择：只改开头\n补充意见：保留最后一句';
+    const source = {
+        history: getChatMessages([{ mes: original }]),
+        polishExample: '', polishNotes: '', plan: '改两人的对白', feedback, discuss: false,
+    };
+    const [system, user] = prepareReplyPolish(source).prompt;
+    assert.match(system.content, /反馈优先于方案中与它冲突的安排/);
+    assert.ok(user.content.includes('【用户对方案的反馈】\n> 问题：改哪些段落？\n> 选择：只改开头\n> 补充意见：保留最后一句'));
+    assert.match(prepareReplyPolish({ ...source, discuss: true }).prompt[0].content, /明确纳入用户选定的做法和补充意见/);
 });
