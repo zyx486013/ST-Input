@@ -198,6 +198,11 @@
     text-decoration: underline;
 }
 
+#st-input-panel .st-input-compare .st-input-moved {
+    background-color: rgba(85, 150, 224, 0.24);
+    outline: 1px dashed rgba(85, 150, 224, 0.85);
+}
+
 #st-input-panel .st-input-polish-summary {
     color: var(--SmartThemeEmColor, inherit);
 }
