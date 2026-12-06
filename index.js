@@ -5,6 +5,7 @@ import { createGenerationParameters, getStreamingReply, proxies } from '/scripts
 import { completeWithSillyTavern } from './connections.js';
 import { TIMEOUT_524_MESSAGE } from './polish-stream.js';
 import { restoreRevisionComponents } from './revision-components.js';
+import { compareReplies } from './reply-comparison.js';
 import { buildRewritePrompt, preparePlotRequest, readRewriteText } from './story-rewrite.js';
 import { appendLogicFindings, latestModelReply, LOGIC_CHECKS, LOGIC_LABEL, LOGIC_MODE, parseLogicFindings, prepareLogicCheck } from './logic-check.js';
 import { buildPrompt, getChatMessages, MAX_DRAFT, MODES, parseResult, REVIEW_LABEL, REVIEW_MODE } from './prompts.js';
@@ -1060,7 +1061,8 @@ function mount() {
         const revisedColumn = element('section');
         const originalTitle = element('strong');
         originalColumn.append(originalTitle, original);
-        revisedColumn.append(element('strong', `${versionName} · 下划线为新增`), revised);
+        const revisedTitle = element('strong');
+        revisedColumn.append(revisedTitle, revised);
         columns.append(originalColumn, revisedColumn);
 
         const actions = element('div', null, 'st-input-actions');
@@ -1082,34 +1084,29 @@ function mount() {
             const text = versions.get(versionName);
             const before = versions.get(baseline.value) ?? target.text;
             const beforeName = baseline.value === 'original' ? '原回复' : baseline.value;
-            originalTitle.textContent = `${beforeName} · 删除线为删改`;
+            const comparison = compareReplies(before, text, differ);
+            const moveLegend = comparison.hasMoves ? ' · 虚线为移动' : '';
+            originalTitle.textContent = `${beforeName} · 删除线为删改${moveLegend}`;
+            revisedTitle.textContent = `${versionName} · 下划线为新增${moveLegend}`;
             original.setAttribute('aria-label', beforeName);
-            original.replaceChildren();
-            revised.replaceChildren();
-            if (!differ || text === before) {
-                original.textContent = before;
-                revised.textContent = text;
-            } else {
-                const differences = differ.diff_main(before, text);
-                differ.diff_cleanupSemantic(differences);
-                if (differences.some(([, part]) => /[\uD800-\uDFFF]/u.test(part))) {
-                    original.append(element('del', before));
-                    revised.append(element('ins', text));
-                } else {
-                    for (const [operation, part] of differences) {
-                        if (operation === 0) {
-                            original.append(part);
-                            revised.append(part);
-                        } else if (operation < 0) original.append(element('del', part));
-                        else revised.append(element('ins', part));
-                    }
-                }
-            }
+            original.replaceChildren(...comparison.original.map(([kind, part]) => renderPart(kind, part, '移动前')));
+            revised.replaceChildren(...comparison.revised.map(([kind, part]) => renderPart(kind, part, '移动后')));
             const canApply = text !== target.text && Boolean(text.trim());
             apply.dataset.polishApply = String(canApply);
             apply.disabled = !canApply || Boolean(pending) || writingReply;
             copy.disabled = !text.trim();
             summary.textContent = text === before ? '两份文字相同。' : `${beforeName} ${[...before].length} 字 · ${versionName} ${[...text].length} 字`;
+        }
+
+        function renderPart(kind, text, moveLabel) {
+            if (kind === 'move') {
+                const moved = element('span', text, 'st-input-moved');
+                moved.title = moveLabel;
+                return moved;
+            }
+            if (kind === 'delete') return element('del', text);
+            if (kind === 'insert') return element('ins', text);
+            return text;
         }
 
         let frame;
