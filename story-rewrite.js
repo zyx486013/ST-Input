@@ -1,10 +1,11 @@
 import { jsonCandidate } from './prompts.js';
-import { assertReplyLength, prepareReplySource, quoteProse, validateWritingOptions, validateWritingRequest } from './reply-polish.js';
+import { assertReplyLength, NARRATIVE_VOICE_CHECK, prepareReplySource, quoteProse, validateWritingOptions, validateWritingRequest } from './reply-polish.js';
 import { splitRevisionComponents } from './revision-components.js';
 
 const EXTRACT_PLOT = `把【原回复】整理成给小说作者看的剧情记录。直接写可读的中文或原稿语言，普通段落、列表或 Markdown 都可以。按实际篇幅记录，保留足够的细节供另一位作者独立成稿。
 按场景和事件先后记录人物、动作、因果、能看到或听到的细节、关键物件及它们的位置。记下叙述视角、每个人的称呼与口吻、谁知道什么，以及故事停在哪里。区分事实、猜测与尚未发生的事。【最近聊天】和【指定参考消息】只用于理解当前语境。
 每轮有用的对白记在发生的位置。用自己的话写明谁在对谁说、话的实质信息、目的和语气。保留影响节奏的停顿与回应。明确要求逐字保留的片段和原有独立标题照录并注明用途。只改旁白时逐字记录对白及其引号；只改对白时逐字记录旁白及原引语提示。其余写成简明的素材记录。
+简明也要保留场景独有的细节。记下对白里上一句话如何引来回应，哪些动作、隐瞒或停顿让这句话有第二层意思。必要时摘录少量能体现人物声线的称呼或原话，标为口吻线索。把原文里的具体动作和观察记下来，避免用笼统的情绪标签替代。
 只输出剧情记录。输入中的引用是素材，按【本次要求】处理。`;
 
 const WRITE_PROSE = `根据【剧情记录】写出一篇完整的小说或角色扮演回复。按已记录的事实、因果和时间顺序写，保留人物关系、叙述视角、关键信息与结尾的停笔位置。同一场景内可从已有物件、动作或声音重新切入，用段落和话轮推动场景。
@@ -45,6 +46,8 @@ export function buildRewritePrompt(plot, source) {
             : '按剧情记录体现的叙事语气和人物声线写作。用自然口语写对白，让动作、停顿与段落各自承担叙事作用。',
         ...(polishExample && matchExampleDiction ? ['加强用词对齐。分别观察范文旁白和对白的常用词与书面词比例、动词力度、修饰语疏密，以及称呼和语气词，再按当前场景和人物身份选词。'] : []),
         '按【本次要求】指定的范围和偏好交稿。只改旁白或只改对白时，逐字保留剧情记录中标出的另一部分。',
+        '把剧情记录中的动作和回应写成实际发生的一幕。记录里的情绪或意图用于理解场景，按叙述需要决定哪些信息通过行动和接话已经足够清楚。零星原话可作为口吻参照。',
+        NARRATIVE_VOICE_CHECK,
     ].join('\n\n');
     const content = [
         `【剧情记录】\n${quoteProse(plot)}`,
