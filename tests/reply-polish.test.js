@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { getChatMessages } from '../prompts.js';
-import { MAX_EXAMPLE, migratePolishExample, parsePolishedReply, parsePolishPlan, prepareReplyPolish, samePolishTarget, writePolishedReply } from '../reply-polish.js';
+import { applyPolishPatches, formatPolishPlan, MAX_EXAMPLE, migratePolishExample, parsePolishedReply, parsePolishPlan, prepareReplyPolish, samePolishTarget, writePolishedReply } from '../reply-polish.js';
 
 const original = '原回复「你来了。」\n\n她把门拉开。';
 const revised = '精修稿「进来。」\n\n她把门拉开了一点。';
@@ -191,5 +191,36 @@ test('forwards a selected approach and extra feedback when starting polish direc
     const [system, user] = prepareReplyPolish(source).prompt;
     assert.match(system.content, /反馈优先于方案中与它冲突的安排/);
     assert.ok(user.content.includes('【用户对方案的反馈】\n> 问题：改哪些段落？\n> 选择：只改开头\n> 补充意见：保留最后一句'));
-    assert.match(prepareReplyPolish({ ...source, discuss: true }).prompt[0].content, /明确纳入用户选定的做法和补充意见/);
+    assert.match(prepareReplyPolish({ ...source, discuss: true }).prompt[0].content, /落实用户选择和补充意见/);
+});
+
+test('locates selectable suggestions and only applies patches at the chosen original excerpts', () => {
+    const original = '灯灭了。\n\n她朝窗外看去。\n\n灯灭了。';
+    const edit = (quote, fix) => ({ quote, issue: '行文重复', fix, keep: '动作顺序' });
+    const plan = parsePolishPlan(JSON.stringify({
+        plan: '按原稿改动',
+        edits: [
+            edit('灯灭了。\n\n她朝窗外看去。', '缩短前两句'),
+            edit('窗外', '与前项重叠'),
+            edit('灯灭了。', '原句重复'),
+            edit('她推开了房门。', '没有证据'),
+            edit('窗外看去。\n\n灯灭了。', '与前项重叠'),
+        ],
+    }), 'stop', undefined, original);
+    assert.deepEqual(plan.edits.map(item => item.fix), ['缩短前两句']);
+    const brief = formatPolishPlan({
+        ...plan, edits: [edit('她朝窗外看去。', '直接写看到的东西'), edit('。\n\n灯灭了。', '改结尾')],
+    }, new Set([0]));
+    assert.match(brief, /已选修改\n编号 1[\s\S]*直接写看到的东西/);
+    assert.match(brief, /未选位置，保留原句/);
+    assert.doesNotMatch(brief, /改结尾/);
+
+    const edits = [edit('她朝窗外看去。', '减少啰嗦')];
+    const reply = { text: JSON.stringify({ patches: [{ id: 1, replacement: '她望向窗外。' }] }) };
+    assert.equal(applyPolishPatches(original, edits, reply), '灯灭了。\n\n她望向窗外。\n\n灯灭了。');
+    assert.throws(() => applyPolishPatches(original, edits, { text: '{"patches":[{"id":2,"replacement":"错误编号"}]}' }), /有效的逐项修改/);
+    assert.throws(() => applyPolishPatches('灯灭了。', edits, reply), /位置已变化/);
+    const prompt = prepareReplyPolish({ history: getChatMessages([{ mes: original }]), polishExample: '', polishNotes: '', plan: brief, polishEdits: edits });
+    assert.match(prompt.prompt[0].content, /每个已选编号恰好一次/);
+    assert.doesNotMatch(prompt.prompt[0].content, /只输出完整精修正文/);
 });

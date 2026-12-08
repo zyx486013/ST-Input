@@ -40,10 +40,12 @@ const EXAMPLE_STYLE_RULES = [
 const EXAMPLE_STYLE_CHECK = '交稿前用实际范文核对一整段旁白或一整轮对白，读一遍改稿如何在句段之间转移注意力、何时停顿、哪些细节在前后呼应。若变化主要是换口头词、加感官修饰或统一拆短句，重新组织可改部分，使范文的写法能从正文读出来。';
 const SOURCE_FIDELITY_CHECK = '默认从原稿第一幕已经发生的事落笔。交稿前按场景与原稿逐项核对，把年月、时刻、地点、动作、看到听到的东西留在它们原本出现的场景，保留时间的精确程度。删去无原文依据的序幕、日期和感官细节。用户明示补写或调整的部分按其要求处理。';
 const EXAMPLE_DICTION_GUIDANCE = '分别观察范文的对白和旁白。选取叙事作用相近的段落，留意形容词、副词用得疏还是密，修饰多落在动作、感官还是心理，以及动词多用「看、走」一类常用词，还是「瞥、挪」一类写明动作方式的词。按原稿各段的作用借鉴这些倾向，无须凑词数。对白另看人称、称呼和语气词怎样体现人物关系，写时保住原角色的身份和口吻。若有本次精修要求，以其指定的范围和用词偏好为准。';
+const DICTION_CHECK = '核对动词搭配、动作力度和词义。保留「似乎」「差点」等词体现的确定程度。删去同一处意义重复的修饰，保留说明具体状态或人物口气的词。参考范文中同类场景的修饰疏密和语体。';
 
 export const NARRATIVE_VOICE_CHECK = [
     '【叙述与对白】在允许修改的范围内，优先改那些换个人物或场景也能照搬的句子。用原文或剧情记录已有的动作、物件、称呼和话轮写出这场戏的区别。动作和对白已经传达的意思可留给读者领会。承担新信息的心理描写可以保留。',
     '台词承接角色刚听到的话，按两人的关系和当时知道的事来措辞。保留有作用的答非所问、重复和称呼。按动作快慢、语气和信息密度安排长短句。',
+    DICTION_CHECK,
     '交稿前连读相邻几段，清理反复出现的同构转折或排比，以及重复解释动作含义的旁白。收在原有的动作、对白、念头或留白上。刻意的修辞和人物口癖按原稿、范文及用户要求处理。',
 ].join('\n');
 
@@ -93,6 +95,7 @@ export function validateWritingOptions({ polishExample, polishNotes }) {
 
 export function prepareReplyPolish(source) {
     const { polishExample, polishNotes, matchExampleDiction } = source;
+    const usePatches = Boolean(source.polishEdits?.length);
     const original = latestModelReply(source.history);
     const latestInput = source.history.findLast(message => message.role === '用户' && message.index < original?.index);
     const { target, chatSections } = prepareReplySource({
@@ -114,12 +117,14 @@ export function prepareReplyPolish(source) {
     validateWritingRequest(content, '精修');
     const system = source.discuss ? [
         '【任务】与用户协商精修方案。先对照最新输入、本次要求与原文，找出具体写得不好的地方。区分用户明确指出的问题和你推测的偏好。',
-        '【问题与修法】引用短句定位问题，说明为什么影响阅读、准备怎么修、哪些剧情事实和角色意图要保留。有文风示范时结合相近段落说明写法。',
+        '【问题与修法】每项提供一处能在原文唯一定位的连续原句、具体问题、修改办法和应保留的事实或口吻。同一处的建议合并为一项。按影响排列，最多八项。存在范文时结合相近场景说明改法。',
         '去套话时优先看相邻句段有没有重复解释、不同人物是否说着一样的话、结尾是否替读者总结。只挑原文里影响阅读的具体问题，给一个代表性的局部改法。遇到有叙事作用的重复、比喻或停顿，保留它的作用。',
-        '【讨论】收到反馈后更新整份方案，明确纳入用户选定的做法和补充意见，保留已达成的一致意见。只有还存在影响改法的取舍时，才提出一个具体问题并提供两到四个可直接选择的做法。已经解决的问题无需再问。',
-        '只输出可供用户确认的完整方案，不写精修正文。使用 JSON 对象 {"plan":"完整方案","question":"需要用户选择的问题","options":["具体做法一","具体做法二"]}。方案写在 plan 里，问题和选项另填。没有待定取舍时，question 为 ""，options 为 []。',
+        DICTION_CHECK,
+        '【讨论】收到反馈后更新整份方案，落实用户选择和补充意见。去掉用户取消的建议。只有还存在影响改法的取舍时，才提出一个具体问题并提供两到四个可直接选择的做法。',
+        '只输出可供用户确认的完整方案，不写精修正文。使用 JSON 对象 {"plan":"总体方向和共同约束","edits":[{"quote":"原句","issue":"问题","fix":"改法","keep":"应保留的信息"}],"question":"需要用户选择的问题","options":["具体做法一","具体做法二"]}。具体修改都放在 edits 中。没有具体问题时 edits 为 []。没有待定取舍时 question 为 ""，options 为 []。',
     ].join('\n') : [
         '按用户已确认的【精修方案】执行，只修改约定的内容。',
+        '方案里列出已选修改时，仅对这些原句的所在句段落实局部改动，保持未选位置的原文。交稿前复核本次选中的修改和每项应保留的信息。',
         '如果有【用户对方案的反馈】，把用户刚选的做法和补充意见直接落实在成稿中。反馈优先于方案中与它冲突的安排。用户选择开始精修时，直接交付成稿。',
         ...POLISH_RULES,
         SOURCE_FIDELITY_RULE,
@@ -129,8 +134,12 @@ export function prepareReplyPolish(source) {
         NARRATIVE_VOICE_CHECK,
         SOURCE_FIDELITY_CHECK,
         '输入的逐行引文带有外层 > 标记。输出正文时去掉这一层，保留正文自身需要的 Markdown 标记。',
-        '只输出完整精修正文，保留有意义的段落与换行，省略文风分析、前言和修改说明。',
-        '如果连接要求 JSON 输出，则使用 {"polished":"完整精修正文"}。',
+        ...(usePatches ? [
+            '按【精修方案】的已选编号返回一个 JSON 对象 {"patches":[{"id":1,"replacement":"替换原句的文字"}]}。每个已选编号恰好一次，replacement 只写该条原句位置的替换文字，保留需要的换行和 Markdown。若决定保留原句，原样回填。由程序把补丁应用到原稿。',
+        ] : [
+            '只输出完整精修正文，保留有意义的段落与换行，省略文风分析、前言和修改说明。',
+            '如果连接要求 JSON 输出，则使用 {"polished":"完整精修正文"}。',
+        ]),
     ].join('\n');
     return { target, prompt: [{ role: 'system', content: system }, { role: 'user', content }] };
 }
@@ -162,7 +171,7 @@ export function parsePolishedReply(input, finishReason, outputTokens) {
     return text;
 }
 
-export function parsePolishPlan(input, finishReason, outputTokens) {
+export function parsePolishPlan(input, finishReason, outputTokens, original = '') {
     assertReplyLength(finishReason, outputTokens, '精修方案');
     if (typeof input !== 'string' || !input.trim()) throw new Error('模型没有返回可用的精修方案。');
     const candidate = input.match(/```json\s*([\s\S]*?)\s*```/i)?.[1] ?? jsonCandidate(input);
@@ -170,7 +179,7 @@ export function parsePolishPlan(input, finishReason, outputTokens) {
     try {
         data = JSON.parse(candidate);
     } catch {
-        if (/^(?:```(?:json)?\s*)?\{\s*"(?:plan|question|options)"\s*:/i.test(candidate.trim())) {
+        if (/^(?:```(?:json)?\s*)?\{\s*"(?:plan|edits|question|options)"\s*:/i.test(candidate.trim())) {
             throw new Error('模型返回的精修方案格式不完整，请重试。');
         }
     }
@@ -183,7 +192,79 @@ export function parsePolishPlan(input, finishReason, outputTokens) {
         ? [...new Set(data.options.filter(option => typeof option === 'string').map(option => option.trim()).filter(Boolean))].slice(0, 4)
         : [];
     const question = typeof data.question === 'string' ? data.question.trim() : '';
-    return { text: data.plan.trim(), question: options.length >= 2 ? question : '', options };
+    const plan = { text: data.plan.trim(), question: options.length >= 2 ? question : '', options };
+    if (Array.isArray(data.edits) && data.edits.length) {
+        const edits = readPolishEdits(data.edits, original);
+        if (!edits.length) throw new Error('精修建议的引文无法在原文准确定位，请重新分析。');
+        plan.edits = edits;
+    }
+    return plan;
+}
+
+function readPolishEdits(items, original) {
+    const trim = value => typeof value === 'string' ? value.trim() : '';
+    const edits = [];
+    const spans = [];
+    for (const item of items) {
+        const edit = { quote: trim(item?.quote), issue: trim(item?.issue), fix: trim(item?.fix), keep: trim(item?.keep) };
+        if (!edit.quote || !edit.issue || !edit.fix) continue;
+        const start = original.indexOf(edit.quote);
+        const end = start + edit.quote.length;
+        if (start < 0 || original.includes(edit.quote, start + 1) || spans.some(span => start < span.end && end > span.start)) continue;
+        edits.push(edit);
+        spans.push({ start, end });
+        if (edits.length === 8) break;
+    }
+    return edits;
+}
+
+export function formatPolishPlan(plan, selected) {
+    const accepted = [];
+    const skipped = [];
+    for (const [index, { quote, issue, fix, keep }] of (plan.edits ?? []).entries()) {
+        if (selected.has(index)) {
+            accepted.push([`编号 ${accepted.length + 1}\n原句：${quote}`, `问题：${issue}`, `改法：${fix}`, keep ? `保留：${keep}` : ''].filter(Boolean).join('\n'));
+        } else skipped.push(quote);
+    }
+    return [
+        plan.text,
+        accepted.length ? `已选修改\n${accepted.join('\n\n')}` : '',
+        skipped.length ? `未选位置，保留原句\n${skipped.map(quote => `- ${quote}`).join('\n')}` : '',
+        ...(plan.question ? [plan.question, ...plan.options.map((option, index) => `${index + 1}. ${option}`)] : []),
+    ].filter(Boolean).join('\n\n');
+}
+
+export function applyPolishPatches(original, edits, result) {
+    assertReplyLength(result.finishReason, result.outputTokens);
+    const message = '模型未返回有效的逐项修改。请重试精修。';
+    let patches;
+    try {
+        patches = JSON.parse(jsonCandidate(result.text))?.patches;
+    } catch {
+        throw new Error(message);
+    }
+    if (!Array.isArray(patches) || patches.length !== edits.length) throw new Error(message);
+    const replacements = new Map();
+    for (const patch of patches) {
+        const { id, replacement } = patch ?? {};
+        if (!Number.isInteger(id) || id < 1 || id > edits.length || replacements.has(id) || typeof replacement !== 'string') {
+            throw new Error(message);
+        }
+        replacements.set(id, replacement);
+    }
+    const spans = edits.map(({ quote }, index) => ({
+        start: original.indexOf(quote), quote, replacement: replacements.get(index + 1),
+    })).sort((a, b) => a.start - b.start);
+    let cursor = 0;
+    let text = '';
+    for (const { start, quote, replacement } of spans) {
+        if (start < cursor || original.includes(quote, start + 1)) throw new Error('精修位置已变化，请重新拟定方案。');
+        text += original.slice(cursor, start) + replacement;
+        cursor = start + quote.length;
+    }
+    text += original.slice(cursor);
+    if (!text.trim()) throw new Error('逐项精修后的正文为空，请调整方案。');
+    return text;
 }
 
 export function samePolishTarget(st, target, expectedText = target.rawText) {

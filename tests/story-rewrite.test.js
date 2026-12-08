@@ -19,6 +19,7 @@ test('keeps the original and chat reference in extraction, then writes from edit
     const { target, prompt } = preparePlotRequest(source);
     assert.match(prompt[0].content, /普通段落、列表或 Markdown 都可以/);
     assert.match(prompt[0].content, /谁在对谁说、话的实质信息、目的和语气/);
+    assert.match(prompt[0].content, /必留事实[\s\S]*人物目标与阻碍[\s\S]*人物知情[\s\S]*停笔位置/);
     assert.match(prompt[1].content, /【原回复】[\s\S]+船夫取出一枚铜钱/);
     assert.match(prompt[1].content, /指定参考消息[\s\S]+上文的独有文字/);
     assert.doesNotMatch(prompt[1].content, /范文独有文本|精力=002|后来才说的话/);
@@ -28,7 +29,7 @@ test('keeps the original and chat reference in extraction, then writes from edit
     const rewrite = buildRewritePrompt(plot.replace('很随意', '低声'), { ...source, matchExampleDiction: true });
     assert.match(rewrite[0].content, /把对白要点写成角色实际说出口的话/);
     assert.match(rewrite[0].content, /加强用词对齐/);
-    assert.match(rewrite[1].content, /【剧情记录】\n> ### 渡口[\s\S]+低声地告诉乘客[\s\S]+【文风示范】\n> 范文独有文本/);
+    assert.match(rewrite[1].content, /【场景卡】\n> ### 渡口[\s\S]+低声地告诉乘客[\s\S]+【文风示范】\n> 范文独有文本/);
     assert.match(rewrite[1].content, /【本次要求】\n> 保留结尾/);
     assert.doesNotMatch(rewrite[1].content, /上文的独有文字|船夫取出一枚铜钱|这回免了|精力=002/);
     assert.doesNotMatch(buildRewritePrompt(plot, { ...source, polishExample: '' })[1].content, /【文风示范】/);
@@ -38,7 +39,8 @@ test('uses flexible text at both stages and reports genuinely empty or truncated
     for (const value of [plot, '船夫拿出铜钱。随后告诉乘客这次免收。', '- 从渡口出发\n- 船夫免收费用']) {
         assert.equal(readRewriteText({ text: value, finishReason: 'stop' }, '剧情提取'), value);
     }
-    assert.equal(readRewriteText({ text: JSON.stringify({ plot }) }, '剧情提取'), plot);
+    assert.equal(readRewriteText({ text: JSON.stringify({ plot }) }, '场景卡提取'), plot);
+    assert.equal(readRewriteText({ text: JSON.stringify({ sceneCard: plot }) }, '场景卡提取'), plot);
     const fenced = '\x60\x60\x60json\n' + JSON.stringify({ content: plot }) + '\n\x60\x60\x60';
     assert.equal(readRewriteText({ text: fenced }, '剧情提取'), plot);
     const rawJson = '{"scenes":["渡口"]}';
@@ -50,7 +52,7 @@ test('uses flexible text at both stages and reports genuinely empty or truncated
         assert.throws(() => readRewriteText({ text }, '剧情提取'), /空文本/);
     }
     assert.throws(() => readRewriteText({ text: plot, finishReason: 'length', outputTokens: 128 }, '剧情提取'), /剧情提取达到输出长度上限.+128 tokens/);
-    assert.throws(() => buildRewritePrompt(' ', source), /提取或填写剧情记录/);
+    assert.throws(() => buildRewritePrompt(' ', source), /提取或填写场景卡/);
 });
 
 test('preserves original edge components even when a display regex transforms or hides them', () => {
