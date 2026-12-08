@@ -10,7 +10,7 @@ import { buildRewritePrompt, preparePlotRequest, readRewriteText } from './story
 import { appendLogicFindings, latestModelReply, LOGIC_CHECKS, LOGIC_LABEL, LOGIC_MODE, parseLogicFindings, prepareLogicCheck } from './logic-check.js';
 import { buildPrompt, getChatMessages, MAX_DRAFT, MODES, parseResult, REVIEW_LABEL, REVIEW_MODE } from './prompts.js';
 import { MAX_POLISH_OUTPUT_TOKENS, MAX_STANDARD_MESSAGE, validatePolishParameters } from './server/polish-parameters.mjs';
-import { MAX_EXAMPLE, MAX_EXAMPLE_NAME, MAX_POLISH_NOTES, migratePolishExample, parsePolishedReply, parsePolishPlan, POLISH_LABEL, POLISH_MODE, prepareReplyPolish, samePolishTarget, writePolishedReply } from './reply-polish.js';
+import { applyPolishPatches, formatPolishPlan, MAX_EXAMPLE, MAX_EXAMPLE_NAME, MAX_POLISH_NOTES, migratePolishExample, parsePolishedReply, parsePolishPlan, POLISH_LABEL, POLISH_MODE, prepareReplyPolish, samePolishTarget, writePolishedReply } from './reply-polish.js';
 
 const KEY = 'st-input';
 const SERVICE = '/api/plugins/st-input';
@@ -155,7 +155,7 @@ function mount() {
                     <fieldset class="st-input-style-mode" data-st="polish-method">
                         <legend>修改方式</legend>
                         <label><input type="radio" name="st-input-polish-method" data-st="polish-light">精修</label>
-                        <label title="先提取剧情，再按范文重写旁白和对白"><input type="radio" name="st-input-polish-method" data-st="polish-rewrite">重写</label>
+                        <label title="先核对场景卡，再重写旁白和对白"><input type="radio" name="st-input-polish-method" data-st="polish-rewrite">重写</label>
                     </fieldset>
                     <fieldset class="st-input-style-mode">
                         <legend>文风示范</legend>
@@ -191,6 +191,10 @@ function mount() {
                     <section class="st-input-config" data-st="plan-panel" hidden>
                         <strong>精修方案</strong>
                         <div data-st="plan-text" style="white-space: pre-wrap"></div>
+                        <fieldset class="st-input-config" data-st="plan-edits" hidden>
+                            <legend>选择要采用的建议</legend>
+                            <div class="st-input-config" data-st="plan-edit-list"></div>
+                        </fieldset>
                         <fieldset class="st-input-question" data-st="plan-choices" hidden></fieldset>
                         <label>对方案的反馈 <small>选填</small><textarea class="text_pole st-input-draft" rows="2" data-st="plan-feedback"></textarea></label>
                         <div class="st-input-actions">
@@ -199,11 +203,11 @@ function mount() {
                         </div>
                     </section>
                     <details data-st="rewrite-record" hidden>
-                        <summary>剧情记录</summary>
+                        <summary>场景卡</summary>
                         <div class="st-input-config">
-                            <textarea class="text_pole st-input-draft" rows="8" aria-label="剧情记录" data-st="rewrite-plot"></textarea>
+                            <textarea class="text_pole st-input-draft" rows="12" aria-label="可编辑场景卡" data-st="rewrite-plot"></textarea>
                             <div class="st-input-actions">
-                                <button class="menu_button" type="button" data-st="rewrite-again">用当前记录重写</button>
+                                <button class="menu_button st-input-primary" type="button" data-st="rewrite-again">按场景卡重写</button>
                             </div>
                         </div>
                     </details>
@@ -528,13 +532,16 @@ function mount() {
         ui['polish-stream'].disabled = busy;
         const rewrite = ui['polish-rewrite'].checked;
         const missingExample = ui['with-example'].checked && !ui['polish-example'].value.trim();
-        ui['polish-generate'].textContent = rewrite ? '开始重写' : polishPlan ? '重新分析原文' : '分析并拟定方案';
-        ui['polish-generate'].disabled = busy || missingExample;
+        ui['polish-generate'].textContent = rewrite ? (rewriteRecord ? '重新提取场景卡' : '提取场景卡') : polishPlan ? '重新分析原文' : '分析并拟定方案';
+        ui['polish-generate'].disabled = busy || (!rewrite && missingExample);
         ui['plan-panel'].hidden = rewrite || !polishPlan;
         ui['plan-feedback'].disabled = busy;
         ui['plan-choices'].disabled = busy;
-        ui['plan-update'].disabled = busy || missingExample || !readPlanFeedback();
-        ui['plan-confirm'].disabled = busy || missingExample;
+        ui['plan-edits'].disabled = busy;
+        const editCount = polishPlan?.edits?.length ?? 0;
+        const selectedCount = selectedPolishEdits().size;
+        ui['plan-update'].disabled = busy || missingExample || (selectedCount === editCount && !readPlanFeedback());
+        ui['plan-confirm'].disabled = busy || missingExample || (editCount > 0 && selectedCount === 0);
         ui['rewrite-record'].hidden = !rewrite || !rewriteRecord;
         ui['rewrite-plot'].readOnly = busy;
         ui['rewrite-again'].disabled = busy || missingExample || !rewriteRecord || !ui['rewrite-plot'].value.trim();
@@ -555,6 +562,7 @@ function mount() {
             ui['plan-panel'].hidden = true;
             ui['plan-feedback'].value = '';
             ui['plan-choices'].replaceChildren();
+            ui['plan-edit-list'].replaceChildren();
             clearRewriteRecord();
             clearStreamPreview();
             clearReasoningPreview();
@@ -615,7 +623,12 @@ function mount() {
                 return;
             }
             const source = getSource(mode);
-            showPrompt(source.rewrite ? preparePlotRequest(source).prompt : buildRequest(source).prompt);
+            if (source.rewrite) {
+                const plot = ui['rewrite-plot'].value;
+                showPrompt(rewriteRecord?.notes === source.polishNotes && plot.trim()
+                    ? buildRewritePrompt(plot, source)
+                    : preparePlotRequest(source).prompt);
+            } else showPrompt(buildRequest(source).prompt);
         } catch (error) {
             ui['preview-content'].textContent = error.message;
         }
@@ -705,9 +718,9 @@ function mount() {
         setStatus('已保存示范。');
     }
 
-    function readPolishSource() {
+    function readPolishSource({ extractSceneCard = false } = {}) {
         const source = getSource(POLISH_MODE);
-        if (ui['with-example'].checked && (!source.polishExample || !ui['polish-example'].validity.valid)) {
+        if (!extractSceneCard && ui['with-example'].checked && (!source.polishExample || !ui['polish-example'].validity.valid)) {
             ui['example-editor'].open = true;
             ui['polish-example'].reportValidity();
             setStatus('请填写有效的文风示范，或选择无示范。');
@@ -741,7 +754,7 @@ function mount() {
     }
 
     function startPolish() {
-        const source = readPolishSource();
+        const source = readPolishSource({ extractSceneCard: ui['polish-rewrite'].checked });
         if (source) {
             ui['preview-mode'].value = POLISH_MODE;
             if (source.rewrite) void runRewrite(source);
@@ -759,9 +772,28 @@ function mount() {
         ].filter(Boolean).join('\n');
     }
 
+    function selectedPolishEdits() {
+        return new Set([...ui['plan-edit-list'].querySelectorAll('input:checked')].map(input => Number(input.value)));
+    }
+
     function renderPolishPlan(plan) {
         ui['plan-text'].textContent = plan.text;
         ui['plan-feedback'].value = '';
+        ui['plan-edits'].hidden = !plan.edits?.length;
+        const list = ui['plan-edit-list'];
+        list.replaceChildren();
+        for (const [index, { quote, issue, fix, keep }] of (plan.edits ?? []).entries()) {
+            const item = element('div', null, 'st-input-question');
+            const label = element('label', null, 'st-input-check');
+            const toggle = element('input');
+            toggle.type = 'checkbox';
+            toggle.value = String(index);
+            toggle.checked = true;
+            label.append(toggle, document.createTextNode(`采用 · ${issue}`));
+            item.append(label, element('blockquote', quote, 'st-input-logic-evidence'), element('p', fix, 'st-input-logic-note'));
+            if (keep) item.append(element('p', `保留 ${keep}`, 'st-input-logic-note'));
+            list.append(item);
+        }
         const group = ui['plan-choices'];
         group.replaceChildren();
         group.hidden = !plan.question;
@@ -818,7 +850,6 @@ function mount() {
         const chatId = st.getCurrentChatId();
         const polish = source.mode === POLISH_MODE;
         if (polish) {
-            clearRewriteRecord();
             clearStreamPreview();
             clearReasoningPreview();
         } else {
@@ -833,11 +864,14 @@ function mount() {
                 if (source.planAction) {
                     if (!polishPlan || polishPlan.materials !== materials) throw new Error('精修材料已变化，请重新分析原文并确认方案。');
                     checkPolishSource(polishPlan.target);
-                    source.plan = polishPlan.question
-                        ? [polishPlan.text, polishPlan.question, ...polishPlan.options.map((option, index) => `${index + 1}. ${option}`)].join('\n')
-                        : polishPlan.text;
+                    const selected = selectedPolishEdits();
+                    if (source.planAction === 'confirm' && polishPlan.edits?.length && !selected.size) {
+                        throw new Error('请先选择要采用的精修建议。');
+                    }
+                    source.plan = formatPolishPlan(polishPlan, selected);
                     source.feedback = readPlanFeedback();
                     source.discuss = source.planAction === 'update';
+                    if (!source.discuss) source.polishEdits = (polishPlan.edits ?? []).filter((_, index) => selected.has(index));
                 }
             }
             const request = buildRequest(source, answers, final);
@@ -878,14 +912,16 @@ function mount() {
                 checkPolishSource(snapshot);
                 previewReasoning(result.reasoning);
                 if (source.discuss) {
-                    const plan = parsePolishPlan(result.text, result.finishReason, result.outputTokens);
+                    const plan = parsePolishPlan(result.text, result.finishReason, result.outputTokens, snapshot.text);
                     clearStreamPreview();
                     polishPlan = { ...plan, target: snapshot, materials };
                     renderPolishPlan(plan);
                     setStatus('可以按反馈调整方案，也可以带着回答开始精修。');
                     return;
                 }
-                const text = parsePolishedReply(result.text, result.finishReason, result.outputTokens);
+                const text = source.polishEdits?.length
+                    ? applyPolishPatches(snapshot.text, source.polishEdits, result)
+                    : parsePolishedReply(result.text, result.finishReason, result.outputTokens);
                 clearStreamPreview();
                 showPolishedVersion(snapshot, source, text);
                 return;
@@ -922,14 +958,13 @@ function mount() {
 
     async function runRewrite(source, record) {
         if (pending || writingReply) return;
-        const existing = Boolean(record);
-        let operation = existing ? '重写' : '剧情提取';
+        const operation = record ? '重写' : '场景卡提取';
         let partialPlot = '';
         const st = context();
         try {
             if (chatIsGenerating(st)) throw new Error('请等当前回复生成完毕，再开始重写。');
             if (record && record.notes !== source.polishNotes) {
-                throw new Error('本次要求已经修改，请点击「开始重写」重新提取剧情。');
+                throw new Error('本次要求已修改，请重新提取场景卡。');
             }
             if (record) checkPolishSource(record.target, '重写');
         } catch (error) {
@@ -937,7 +972,6 @@ function mount() {
             return;
         }
 
-        if (!existing) clearRewriteRecord();
         clearStreamPreview();
         clearReasoningPreview();
         ui['preview-mode'].value = POLISH_MODE;
@@ -950,19 +984,21 @@ function mount() {
             if (!record) {
                 const { target, prompt } = preparePlotRequest(source);
                 record = { target: snapshotPolishTarget(target, st), notes: source.polishNotes };
-                rewriteRecord = record;
                 updateBusy();
-                setStatus('正在提取剧情…');
+                setStatus('正在提取场景卡…');
                 const result = await request(prompt, text => { partialPlot = text; });
                 partialPlot = result.text || partialPlot;
                 ui['rewrite-plot'].value = readRewriteText(result, operation);
-            } else {
-                updateBusy();
+                rewriteRecord = record;
+                ui['rewrite-record'].open = true;
+                lastPrompt = undefined;
+                refreshPreview();
+                setStatus('场景卡已提取，可编辑后点击「按场景卡重写」。');
+                return;
             }
 
-            operation = '重写';
-            clearReasoningPreview();
-            setStatus('正在按剧情重写正文…');
+            updateBusy();
+            setStatus('正在按场景卡重写正文…');
             const prompt = buildRewritePrompt(ui['rewrite-plot'].value, source);
             const result = await request(prompt, previewStreamText);
             const prose = readRewriteText(result, operation);
@@ -971,8 +1007,11 @@ function mount() {
             showPolishedVersion(record.target, source, text, '重写');
         } catch (error) {
             if (active()) {
-                if (operation === '剧情提取' && partialPlot) ui['rewrite-plot'].value = partialPlot;
-                if (record) ui['rewrite-record'].open = true;
+                if (operation === '场景卡提取' && partialPlot && !rewriteRecord) {
+                    rewriteRecord = record;
+                    ui['rewrite-plot'].value = partialPlot;
+                }
+                if (rewriteRecord) ui['rewrite-record'].open = true;
                 if (receivedText) streamTitle.textContent = '流式预览 · 未完成';
                 setStatus(`${operation}未完成。${error.message}`);
             }
@@ -1190,7 +1229,7 @@ function mount() {
             saveSettings();
             renderWorkspace();
             field.focus();
-            setStatus('检查结果已加入本次精修要求，可编辑后开始重写。');
+            setStatus('检查结果已加入本次精修要求，可编辑后提取场景卡。');
         };
         const stack = element('div', null, 'st-input-config');
         for (const finding of findings) {
@@ -1494,13 +1533,14 @@ function mount() {
         saveSettings();
         refreshPolishExamplePreview();
     });
-    ui['rewrite-plot'].addEventListener('input', updateBusy);
+    ui['rewrite-plot'].addEventListener('input', refreshPolishExamplePreview);
     ui['rewrite-again'].addEventListener('click', () => {
         const source = readPolishSource();
         if (source) void runRewrite(source, rewriteRecord);
     });
     ui['plan-feedback'].addEventListener('input', updateBusy);
     ui['plan-choices'].addEventListener('change', updateBusy);
+    ui['plan-edits'].addEventListener('change', updateBusy);
     for (const action of ['update', 'confirm']) {
         ui['plan-' + action].addEventListener('click', () => {
             const source = readPolishSource();
